@@ -1,6 +1,6 @@
 # Fuck These Physics: design
 
-Developer-facing description of what v1.3.0 does, why, and how it was checked. User-facing documentation is in `README.md`.
+Developer-facing description of what v1.5.0 does, why, and how it was checked. User-facing documentation is in `README.md`.
 
 Tags used where the status still matters: **CONFIRMED** = read in decompiled code, prefab data or the in-game log. **[INFERENCE]** = reasoned, not observed. **UNVERIFIED** = not checked.
 
@@ -20,6 +20,8 @@ A third feature (§13, version 1.2.0) interpolates the local first-person weapon
 
 A fourth feature (§14) stops planted tripwires from registering with the physics step. The mod detects walk-ins itself, every frame, and hands them to the game's own trigger handling. Its runtime verification is not yet done.
 
+A fifth feature (§16, version 1.5.0) fixes a vanilla bug: EFT's per-frame transform sync stops for the rest of the raid once the local player's corpse is looted of its in-hand item. The mod keeps that sync running. Its runtime verification is not yet done.
+
 Non-goals: changing EFT's physics driver or `CheckRigidbodiesDone` semantics, airdrop scheduling or loot, per-map drop-point coverage, replacing the penetration computation, and batching the character controller's neighbour queries (research §3.3, not implemented).
 
 | Component | Version |
@@ -31,7 +33,7 @@ Non-goals: changing EFT's physics driver or `CheckRigidbodiesDone` semantics, ai
 
 Fika analysis was done against 2.4.4. The mod targets Fika 2.4.x generally (2.4.6 is expected to behave the same); no Fika version gating exists in code.
 
-Identity: plugin name "Fuck These Physics", version 1.3.0, GUID `com.rootdarkarchon.fuckthesephysics`, output `BepInEx/plugins/FuckThesePhysics/FuckThesePhysics.dll`, package `FuckThesePhysics-1.3.0-SPT4.1.zip`. The disabled-collider extrusion skip (§12) uses the Harmony id `com.rootdarkarchon.fuckthesephysics.extrusionskip`; viewmodel interpolation (§13) uses `com.rootdarkarchon.fuckthesephysics.viewmodelinterp`; the tripwire release (§14) uses the shared id `com.rootdarkarchon.fuckthesephysics`.
+Identity: plugin name "Fuck These Physics", version 1.5.0, GUID `com.rootdarkarchon.fuckthesephysics`, output `BepInEx/plugins/FuckThesePhysics/FuckThesePhysics.dll`, package `FuckThesePhysics-1.5.0-SPT4.1.zip`. The disabled-collider extrusion skip (§12) uses the Harmony id `com.rootdarkarchon.fuckthesephysics.extrusionskip`; viewmodel interpolation (§13) uses `com.rootdarkarchon.fuckthesephysics.viewmodelinterp`; the tripwire release (§14) uses the shared id `com.rootdarkarchon.fuckthesephysics`; the post-death sync restore (§16) uses `com.rootdarkarchon.fuckthesephysics.postdeathsync`.
 
 ### Configuration
 
@@ -39,6 +41,7 @@ Identity: plugin name "Fuck These Physics", version 1.3.0, GUID `com.rootdarkarc
 |---|---|---|---|
 | `Airdrop / ReleaseLandedAirdrops` | bool | on | Live. Read on every `ManualUpdate` postfix; off restores vanilla for crates that land afterwards. |
 | `BTR / ReleaseParkedSuspension` | bool | on | Applies from the next BTR stop. |
+| `BTR / SkipSuspension` | bool | on | Streets behaviour on every map: the suspension body never switches on. Applies from the next BTR departure. See §6. |
 | `Tripwire / ReleaseIdleTripwires` | bool | on | Live. Planted tripwires are not kept in the physics registry; the mod checks walk-ins itself. Off re-registers armed wires and restores vanilla. See §14. |
 | `Movement / SkipDisabledHeadExtrusion` | bool | on | Live. Off restores the vanilla head-collision query for disabled colliders from the next frame. See §12. |
 | `Debug / SpawnAirdropKey` | `KeyboardShortcut` | unset | Advanced. Polled in `Plugin.Update`. |
@@ -47,6 +50,7 @@ Identity: plugin name "Fuck These Physics", version 1.3.0, GUID `com.rootdarkarc
 | `Debug / VerifyExtrusionSkip` | bool | off | Advanced. Runs vanilla for skipped calls and counts non-zero results in the report. No gain while on. See §12. |
 | `Viewmodel / InterpolateFixedTick` | bool | on | Live. Renders sway, recoil, breathing, bob and wall pullback between the 50 Hz ticks. Off restores vanilla from the next frame. Adds up to ~20 ms latency. See §13. |
 | `Debug / TraceViewmodelPose` | bool | off | Advanced. Records a 512-frame ring of per-frame viewmodel pose data for the local player and dumps it in the report. Patches only active while on. See §13 "Diagnostics: pose trace". |
+| `Physics / KeepTransformSyncAfterDeath` | bool | on | Live. Keeps EFT's per-frame `SyncTransforms` running for the local player after its hands controller was released. Off restores vanilla from the next frame. See §16. |
 
 Camera-relative viewmodel rendering, precise pose math and the render probe moved to SPT-FuckTheseOptics (2026-11-06). Both mods can be installed together: they patch ProceduralWeaponAnimation-related methods under distinct Harmony ids and share no code.
 
@@ -192,6 +196,12 @@ SuspensionOffPostfix(VehicleSuspension __instance):
 - `Install` resolves `VehicleSuspension.SuspensionOff()`; if missing it logs a warning and patches nothing. `Uninstall` removes only this class's patch (`Unpatch(target, patch)`), because the Harmony id is shared. Exceptions are caught and logged once.
 - The setting is read on each call, so toggling it applies from the next stop.
 
+### Skip suspension (`BTR / SkipSuspension`, research option (c))
+
+- Skipping prefix on `VehicleSuspension.SuspensionOn()` returning `!SkipSuspension.Value`. `SuspensionOn` only activates the four springs, calls `AddViewCollidersToIgnore`, makes `parentBody` non-kinematic with gravity, registers it via `SupportRigidbody` and frees the joint's Y motion; its only caller is `EnableSuspensionCoroutine`, which already skips it on Streets (`LocationId == "TarkovStreets"`) after `EnableSuspensionCoroutineStart` set `suspensionEnabled = true`. Skipping it reproduces that Streets state exactly. `SuspensionOff` still runs at stops; the release postfix then finds no entry and returns silently.
+- Measured motivation (census, Woods, 2026-11-29): the driving BTR's single registry entry held the step open for ~42% of the raid at ~3.3 ms/frame of `Physics.Simulate`.
+- Visual cost: no bob/settle of the BTR body on bumps. Read on each departure, so toggling applies from the next `SuspensionOn`. Not yet checked in-game.
+
 ## 7. Debug airdrop trigger (`src/FuckThesePhysics/AirdropSpawner.cs`)
 
 `Debug / SpawnAirdropKey`, polled in `Plugin.Update` (main thread). Calls the public virtual `EFT.GameWorld.InitAirdrop(string lootTemplateId = null, bool takeNearbyPoint = false, Vector3 position = default)` as `world.InitAirdrop(null, true, player.Position)`: nearest drop point, server picks the loot type. That bypasses timers, chance and `CanSummonAirdrop` and runs the real chain: plane → `/client/airdrop/loot` → parachute drop → landing. It does not touch `ServerAirdropManager` timers or counters. Every member used is public in Assembly-CSharp (SPT 4.1), so no reflection.
@@ -240,6 +250,8 @@ Viewmodel interpolation (§13) runs only on the local first-person player (inclu
 
 Tripwire release (§14) runs on every machine where wires exist. Wires are placed by the Partisan boss, so on Fika that is the host. On clients the detector also runs, and `CollisionEnter` reaches the same empty `TriggerTripwire` override as vanilla. Walk-in authority on the host is unchanged.
 
+Post-death sync restore (§16) acts wherever the local player's own `ArmsLateUpdate` would sync: offline, the Fika host and Fika clients (each for its own player). On the host it keeps the PhysX poses of every bot current after the host's player is looted; on a client it keeps the client's own sync, as before its death. [INFERENCE] A Fika headless host does not lose its controller this way; the patch is harmless there.
+
 ## 10. Rejected alternatives
 
 - **Patch `CheckRigidbodiesDone` to ignore kinematic bodies.** Changes the gate for every registrant (global blast radius).
@@ -271,6 +283,7 @@ Woods, Fika host, 2026-10-31, from `LogOutput.log`, for the airdrop and BTR fixe
 - Release paths of the UNVERIFIED registrants listed in §2.
 - Viewmodel interpolation (§13): not run in game yet. Covers the temporal capture before/after, DLSS on/off, high and low frame rates, recoil, breath hold, weapon swaps, point of impact against the sight picture, and Fika client behaviour.
 - Tripwire release (§14): not run in game. Covers: a report with Partisan wires shows no `tripwire(Clone)` entries and Simulate near transient-holder levels; walking between the stakes trips a wire once; walking up to a stake and disarming does not trip it; a bot's ignore rate matches `CHANCE_TO_IGNORE_TRIPWIRE`; shooting trips a wire; an inert wire does not fire; no double trigger when a corpse holds the step during a crossing; the accepted door divergence (§14); Fika client behaviour.
+- Post-death sync restore (§16): not run in game. Stage a death holding an item, remove that item from the corpse, then check that bots keep their ground (and `Collider.bounds` follows the body) for the rest of the raid; with `Debug / LogPhysicsGate` on, the takeover line appears once.
 
 ## 12. Disabled-collider extrusion skip (`src/FuckThesePhysics/DisabledExtrusionSkip.cs`)
 
@@ -499,3 +512,32 @@ Not run in game. The checks are listed under §11 "Not yet tested".
 | `docs/research/mod-template.md` | Build/package template and config patterns |
 | `docs/research/movement-collision-batching.md` | Movement collision: profiler shares, hook analysis, the batching proposal, and §8 (result of the dropped 1.1.0 batching build and the disabled-collider finding that §12 implements). |
 | `docs/research/sync-transforms-investigation.md` | Physics.SyncTransforms cost: measured share, callers, the hitbox/trigger layer hypothesis, static findings and one in-raid experiment. Declined (2026-11-04): too little gain for the risk; the diagnostics were removed. |
+
+## 16. Post-death transform sync restore (`src/FuckThesePhysics/PostDeathSyncRestore.cs`)
+
+Status: implemented (`Physics / KeepTransformSyncAfterDeath`, on by default). **Not yet verified in game.**
+
+### Bug (CONFIRMED, EFT 0.16.9.40743)
+
+- `Physics.autoSyncTransforms` is off (§2), so PhysX poses follow transforms only on explicit sync. The only per-frame sync is `Player.ArmsLateUpdate(float)`: `if (_handsController != null) { EmitEvents(); if (IsYourPlayer) PhysicsExtensions.Simulation.SyncTransforms(); BallisticUpdate(dt); }`. Its callers are `ComplexLateUpdate` (Auto arms mode, reached from `Player.LateUpdate` even for a dead player) and `ArmsUpdate` (Manual mode).
+- `Player.OnDead` keeps the controller and registers `Corpse.SetItemInHandsLootedCallback(ReleaseHand)`. `Corpse.RemoveLootItem` invokes that callback when exactly the in-hand item is removed. `ReleaseHand` → `method_118` destroys the controller and sets it to null; only `LocalPlayer.Create` ever assigns the local player an `EmptyHandsController`.
+- From then on no sync runs for the rest of the raid: bots' movement capsules keep their last PhysX pose while their transforms move, and character controllers sink through rising ground (seen down to y = -101 m). Trigger: the local player dies holding an item and anyone loots that item (ORBIT's corpse looting in the reported raids). Seen in SPT-INK raids 64 (Customs) and 80 (Woods): the forced sync count dropped from 1 per frame to 0, 6 min and 75 s after the death. Game-side facts: `$TARKOV_KB/ai-bots/bot-position-writers-and-floor-sink.md`, "Post-death physics sync stop".
+
+### Fix
+
+- Non-skipping prefix on `EFT.Player.ArmsLateUpdate(float)` (resolved by name and parameter types). When `__runOriginal`, the setting is on, `IsYourPlayer` and `_handsController` is Unity-null (read through a cached `FieldRefAccess`, the same test as vanilla's guard), it calls `PhysicsExtensions.Simulation.SyncTransforms()`.
+- Same frame slot as vanilla while alive, so bots see the same timing. Prefix rather than postfix: it runs only when the original's sync branch cannot, so there is no double sync even in the frame where `EmitEvents` destroys the controller (vanilla syncs after `EmitEvents` without re-checking).
+- Inlining: `ArmsLateUpdate` is 51 IL bytes, above Mono's inline limit, and its callers are first compiled in raid.
+- Cost: one global `Physics.SyncTransforms` per frame, measured at ~0.47 ms with ~33 bots, the same as vanilla before the death. 0 B allocated.
+
+### Rejected alternatives
+
+- Giving the dead player a new `EmptyHandsController`: brings back `EmitEvents`/`BallisticUpdate` on a corpse and touches hands state Fika synchronises.
+- Syncing from the plugin's own `LateUpdate`: its order against `Player.LateUpdate` is undefined.
+- Not looting the in-hand item in ORBIT: removes one trigger only.
+
+### Failure behaviour
+
+- A missing target logs a warning and patches nothing (vanilla).
+- An exception in the prefix logs one error and turns the restore off until the game restarts.
+- With `Debug / LogPhysicsGate` on, one line is logged per local player when the restore first syncs.

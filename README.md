@@ -25,7 +25,7 @@ nothing. The game then behaves as vanilla.
 ## Installation
 
 1. Close the game.
-2. Extract `FuckThesePhysics-1.3.0-SPT4.1.zip` into your SPT game folder. The
+2. Extract `FuckThesePhysics-1.5.0-SPT4.1.zip` into your SPT game folder. The
    plugin ends up at `BepInEx/plugins/FuckThesePhysics/FuckThesePhysics.dll`.
 3. Start the game.
 
@@ -39,11 +39,15 @@ folder. You can also delete
   the crate's rigidbody from EFT's physics registry. The crate's final position
   is applied to the physics engine once before that.
 - **BTR.** When the BTR stops and the game switches its suspension off, the mod
-  removes the suspension body from the registry. The game registers it again
-  when the BTR drives off, so physics still runs while the BTR is moving.
+  removes the suspension body from the registry. By default the mod also never
+  switches the suspension on, which is what the game already does on Streets, so
+  a driving BTR no longer keeps the physics step running either. The BTR body
+  then doesn't bob or settle over bumps. Set `BTR / SkipSuspension` off to get
+  the suspension back; physics then runs while the BTR is moving.
 - **Movement collision.** The game disables the head collider of every bot. Its head-collision query then runs against empty bounds near the world origin, which is wasted work. The mod skips that query for disabled player colliders and returns zero instead, which is what the game's query yields for them. Set `Movement / SkipDisabledHeadExtrusion` off to run the game's query again. See [Fika](#fika) for who benefits.
 - **Viewmodel.** The first-person weapon, hands and camera follow EFT's sway, recoil, breathing and bob between the game's 50 Hz ticks, instead of jumping at each tick. This includes the mounted (bipod, wall) and stationary-weapon views. The simulation itself is unchanged. The mod only changes how the local view is drawn between ticks. Set `Viewmodel / InterpolateFixedTick` off to return to the game's behaviour.
 - **Tripwires.** Planted tripwires (placed by the Partisan boss) no longer keep the physics step running for the whole raid. The mod checks players' and bots' walk-ins against each armed wire itself and calls the game's own trigger handling. Doors and other animated non-player colliders no longer trip them unless the step runs for another reason. Set `Tripwire / ReleaseIdleTripwires` off to return to the game's behaviour.
+- **Bots falling through the ground after your death (game bug fix).** When you die holding an item and someone loots that item from your corpse (a bot, a teammate, or a looting mod such as ORBIT), the game stops updating the physics positions of every object for the rest of the raid. Bots then sink into the ground and fall through the map. The mod keeps the game's own per-frame update running, at the same cost as while you were alive. Set `Physics / KeepTransformSyncAfterDeath` off to return to the game's behaviour.
 
 Looting, collision and bullet hits on crates keep working. The crate stays solid
 and hittable, and you can open it as usual. The mod does not move, hide or
@@ -58,12 +62,13 @@ it, and it turns off again when none are left.
 - **Airdrops:** only the host (or headless client) runs the crate logic, so the
   release is applied on the host only. Clients do not own the crate logic and the
   setting has no effect there.
-- **BTR:** every machine runs its own BTR suspension, so the release runs on every
-  machine, including clients. Install the mod on the host and on every client.
-  Installing it on a client is harmless for airdrops.
+- **BTR:** every machine runs its own BTR suspension, so the release and the
+  suspension skip run on every machine, including clients. Install the mod on the
+  host and on every client. Installing it on a client is harmless for airdrops.
 - **Movement collision:** bots run on the host (or on a headless host), so the skip matters there, and offline play gets the same. A Fika client runs the query only for its own player, whose collider is enabled, so the skip does nothing on clients.
 - **Tripwires:** the wires are placed by the Partisan boss, so in Fika this is the host. Walk-in detection stays host-authoritative, as in vanilla. Clients also stop holding the physics step for planted wires, because they run the same release. Not tested on Fika yet.
 - **Viewmodel interpolation:** client-local. Each machine that renders the first-person view (offline, the Fika host, and each client that installs the mod) interpolates its own weapon and camera. It is not installed on Fika headless, which renders nothing. Other players are not affected.
+- **Bots falling through the ground after death:** applies on whichever machine's own player died and was looted. On the Fika host (and offline) this keeps every bot on the ground. A client keeps its own sync running, as before its death. Install it on the host; on clients it is harmless.
 
 ## Settings
 
@@ -74,9 +79,11 @@ Settings are available in BepInEx Configuration Manager and in
 |---|---|---|
 | `Airdrop / ReleaseLandedAirdrops` | on | Unregisters a crate from the physics registry when it lands. Applies live; when off, crates that land afterwards behave as vanilla. Host and offline only. |
 | `BTR / ReleaseParkedSuspension` | on | Unregisters the BTR suspension body each time the BTR stops. Applies from the next BTR stop; when off, the BTR behaves as vanilla. Runs on every machine, including Fika clients. |
+| `BTR / SkipSuspension` | on | Never switches the BTR's sprung suspension body on (Streets behaviour on every map), so a driving BTR doesn't keep the physics step running. The BTR body no longer bobs over bumps; driving, passengers, turret and hits are unaffected. Applies from the BTR's next departure; when off, the suspension behaves as vanilla. Runs on every machine, including Fika clients. |
 | `Tripwire / ReleaseIdleTripwires` | on | Stops planted tripwires from keeping the physics step on; the mod checks walk-ins itself. Applies live; when off, armed wires behave as vanilla. Runs on every machine, including Fika clients. |
 | `Movement / SkipDisabledHeadExtrusion` | on | Skips the head-collision query for disabled player colliders (the bots'), whose result is zero anyway. Applies live; when off, the game's query runs. See [Fika](#fika). |
 | `Viewmodel / InterpolateFixedTick` | on | Shows the first-person weapon, hands and camera sway between the game's 50 Hz ticks instead of in steps. Adds up to about 20 ms of latency to those effects. Applies live; when off, the game's behaviour returns from the next frame. Local player only. |
+| `Physics / KeepTransformSyncAfterDeath` | on | Fixes a game bug where bots fall through the ground after your corpse is looted of the item in your hands. Applies live; when off, the game's behaviour returns. |
 
 ### Advanced settings
 
@@ -87,7 +94,7 @@ the `.cfg` file.
 | Setting | Default | Effect |
 |---|---|---|
 | `Debug / SpawnAirdropKey` | unset | Calls in a real airdrop (plane, parachute, landing) at the drop point nearest to you. |
-| `Debug / LogPhysicsGate` | off | Logs each time the physics step turns on or off, together with the number of registered rigidbodies. Only changes are logged. Also logs tripwire walk-ins and skipped tripwire relay calls. |
+| `Debug / LogPhysicsGate` | off | Logs each time the physics step turns on or off, together with the number of registered rigidbodies. Only changes are logged. Also logs tripwire walk-ins, skipped tripwire relay calls, and once per raid when the post-death sync fix takes over. |
 | `Report / Key` | unset | Writes a report of the physics registry and step timing to the BepInEx log and to `BepInEx/plugins/FuckThesePhysics/reports/`. |
 | `Debug / VerifyExtrusionSkip` | off | Runs the game's query for the calls that would be skipped and counts non-zero results in the report. Only acts while `Movement / SkipDisabledHeadExtrusion` is on. No performance gain while on. |
 
@@ -105,6 +112,10 @@ each BTR suspension release.
 
 - The BTR effect only applies on Woods. Streets never enables the BTR
   suspension and other maps have no BTR.
+- The BTR suspension skip (`BTR / SkipSuspension`, version 1.5.0) was measured
+  in one Woods raid: the physics step ran on 9% of frames instead of 35%, and
+  `Physics.Simulate` dropped from about 1.1 to 0.25 ms per frame. Fika clients
+  are not tested.
 - Other short-lived physics users, such as raid start and bot spawns, still turn
   the physics step on briefly. This is intended.
 - Corpse ragdolls are left alone: the game already releases them after a few
@@ -116,6 +127,7 @@ each BTR suspension release.
 - The disabled-collider skip was verified in game (works, improves performance). Fika clients were not tested; nothing is skipped there because a client's own player has an enabled collider. If the skip path throws an error, it switches itself off until the game restarts.
 - Viewmodel interpolation (`Viewmodel / InterpolateFixedTick`, version 1.2.0) was verified in game: it removes the 50 Hz stop-and-go of weapon sway. Other conditions (low frame rates, firing, weapon swaps, mounting, Fika clients) are not tested yet. Shots follow the weapon pose on screen, which can be up to about 20 ms behind the game's internal pose. A fine left/right swim of near parts of the weapon (eyepiece rim, rear of the weapon) far from the map origin remains, with or without this setting. It comes from float precision in world coordinates, which this mod does not change; that is handled by the separate SPT-FuckTheseOptics mod.
 - Tripwires (`Tripwire / ReleaseIdleTripwires`) are not tested in game. The mod detects walk-ins itself every frame, for players and bots only. Doors and other animated non-player colliders no longer trip planted wires unless the physics step runs for another reason. Fika clients are untested.
+- The post-death sync fix (`Physics / KeepTransformSyncAfterDeath`, version 1.5.0) is not tested in game yet.
 
 ## Building from source
 

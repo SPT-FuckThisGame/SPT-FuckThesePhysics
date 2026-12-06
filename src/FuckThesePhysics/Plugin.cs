@@ -16,6 +16,8 @@ namespace FuckThesePhysics
     // extrusion of players whose head collider is disabled (see DisabledExtrusionSkip).
     // Finally, it interpolates EFT's 50 Hz first-person effector layer (springs, sway, recoil, breath, bob, wall pullback) between
     // fixed ticks for the local player (see ViewmodelInterpolation); that is skipped on Fika headless, which has no viewmodel.
+    // It also keeps EFT's per-frame transform sync running after the local player's hands controller was released on its looted
+    // corpse (see PostDeathSyncRestore).
     // Diagnostics: physics gate log, F9 registry/timing report and an opt-in airdrop spawn key.
     [BepInDependency("com.fika.headless", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInPlugin(PluginInfo.Guid, PluginInfo.Name, PluginInfo.Version)]
@@ -24,6 +26,7 @@ namespace FuckThesePhysics
         internal static ManualLogSource Log;
         ConfigEntry<bool> releaseLanded;
         ConfigEntry<bool> releaseBtr;
+        ConfigEntry<bool> skipBtrSuspension;
         ConfigEntry<bool> releaseTripwires;
         ConfigEntry<KeyboardShortcut> spawnKey;
         ConfigEntry<bool> logGate;
@@ -31,6 +34,7 @@ namespace FuckThesePhysics
         ConfigEntry<bool> interpolateViewmodel;
         ConfigEntry<bool> verifyExtrusion;
         ConfigEntry<bool> traceViewmodelPose;
+        ConfigEntry<bool> keepSyncAfterDeath;
         ConfigEntry<KeyboardShortcut> reportKey;
         string reportDirectory;
 
@@ -51,6 +55,9 @@ namespace FuckThesePhysics
             releaseBtr = Config.Bind("BTR", "ReleaseParkedSuspension", true,
                 Describe("2. BTR", "Release parked BTR suspension", 100,
                     "When the BTR stops and its suspension switches off, unregister the suspension body from EFT's physics registry so a parked BTR stops keeping the physics step running. The game registers it again when the BTR drives off. Applies from the next stop; turning it off restores vanilla behaviour. Affects every client that renders the BTR (Woods), including Fika clients."));
+            skipBtrSuspension = Config.Bind("BTR", "SkipSuspension", true,
+                Describe("2. BTR", "Skip BTR suspension (Streets behaviour)", 90,
+                    "Never switch on the BTR's sprung suspension body, as the game already does on Streets. A driving BTR then no longer keeps the physics step running (measured on Woods: the step ran for about 40% of the raid at ~3.3 ms per frame because of it). Driving, passengers, the turret, bots and hits are unaffected: the visible BTR follows the synced vehicle, not this body. What you lose is the body bobbing and settling over bumps. Applies from the BTR's next departure; turning it off restores vanilla behaviour from then on."));
             releaseTripwires = Config.Bind("Tripwire", "ReleaseIdleTripwires", true,
                 Describe("3. Tripwire", "Release idle tripwires", 100,
                     "Planted tripwires (the Partisan boss plants them) normally keep the physics step running for the rest of the raid. With this on they are unregistered from EFT's physics registry and the mod checks players' and bots' capsules against each armed wire every frame instead, calling the game's own walk-in handling when one crosses it (same filter, bot ignore chance and Fika behaviour). Shooting, disarming and timers are unaffected. Trade-off: things that are not players or bots and move without their own physics registration (for example a door swinging through the wire) no longer set a wire off unless the physics step happens to be running. Applies live; turning it off restores vanilla behaviour for armed wires."));
@@ -59,7 +66,7 @@ namespace FuckThesePhysics
                     "Debug key (unset by default): call in a real airdrop (plane, parachute drop, landing) at the drop point nearest to you while in raid. Only works where this client owns the airdrop manager (offline raids, Fika host).", true));
             logGate = Config.Bind("Debug", "LogPhysicsGate", false,
                 Describe("4. Debug", "Log physics gate", 90,
-                    "Log every change of the physics step gate (Simulation.UpdateEnabled) together with the number of registered rigidbodies to BepInEx/LogOutput.log. Logs on change only. Also logs, rate-limited, every tripwire walk-in the mod detects and every game relay call it skips.", true));
+                    "Log every change of the physics step gate (Simulation.UpdateEnabled) together with the number of registered rigidbodies to BepInEx/LogOutput.log. Logs on change only. Also logs, rate-limited, every tripwire walk-in the mod detects and every game relay call it skips, and once per raid when the post-death transform sync restore takes over.", true));
             reportKey = Config.Bind("Report", "Key", new KeyboardShortcut(),
                 Describe("5. Report", "Report key", 100,
                     "Debug key (unset by default): write a physics registry and step timing report to BepInEx/LogOutput.log and the plugin's reports folder.", true));
@@ -75,12 +82,17 @@ namespace FuckThesePhysics
             interpolateViewmodel = Config.Bind("Viewmodel", "InterpolateFixedTick", true,
                 Describe("7. Viewmodel", "Interpolate fixed-tick weapon motion", 100,
                     "Render the weapon, hands and camera sway, recoil, breathing, walking bob and wall pullback between EFT's 50 Hz ticks instead of in steps, which removes the viewmodel judder at frame rates above 50 fps. Adds up to one tick (about 20 ms) of latency to these effects, and shots follow the displayed weapon pose. Only affects the local player. Applies live; turning it off restores vanilla behaviour from the next frame."));
+            keepSyncAfterDeath = Config.Bind("Physics", "KeepTransformSyncAfterDeath", true,
+                Describe("8. Physics", "Keep transform sync after death", 100,
+                    "Fixes a game bug: when you die holding an item and someone (a bot, a teammate, a looting mod such as ORBIT) loots that item from your corpse, the game stops syncing object positions to the physics engine for the rest of the raid. Bots then sink into the ground and fall through the map. With this on, the mod keeps running the game's own per-frame sync in the same place, at the same cost as while you were alive. Applies live; turning it off restores vanilla behaviour."));
             reportDirectory = Path.Combine(Path.GetDirectoryName(Info.Location) ?? BepInEx.Paths.PluginPath, "reports");
+            try { PostDeathSyncRestore.Install(PluginInfo.Guid + ".postdeathsync", keepSyncAfterDeath, logGate); }
+            catch (Exception error) { Log.LogWarning("Post-death sync restore unavailable: " + error.Message); }
             try { SimulateTimer.Install(PluginInfo.Guid); }
             catch (Exception error) { Log.LogWarning("Physics step timer unavailable: " + error.Message); }
             try { AirdropRelease.Install(PluginInfo.Guid, releaseLanded); }
             catch (Exception error) { Log.LogWarning("Airdrop release unavailable: " + error.Message); }
-            try { BtrSuspensionRelease.Install(PluginInfo.Guid, releaseBtr); }
+            try { BtrSuspensionRelease.Install(PluginInfo.Guid, releaseBtr, skipBtrSuspension); }
             catch (Exception error) { Log.LogWarning("BTR suspension release unavailable: " + error.Message); }
             try { TripwireRelease.Install(PluginInfo.Guid, releaseTripwires, logGate); }
             catch (Exception error) { Log.LogWarning("Tripwire release unavailable: " + error.Message); }
@@ -109,6 +121,7 @@ namespace FuckThesePhysics
 
         void OnDestroy()
         {
+            PostDeathSyncRestore.Uninstall();
             ViewmodelPoseTrace.Uninstall();
             ViewmodelInterpolation.Uninstall();
             DisabledExtrusionSkip.Uninstall();
