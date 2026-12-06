@@ -17,6 +17,9 @@ server component.
 - Fika 2.4.x is optional (see [Fika](#fika)). Built against 2.4.4; newer 2.4
   releases are expected to work the same way. The mod does not check the Fika
   version.
+- ODT-EngineFixes: no settings need changing. Both mods release landed
+  airdrops and skip extrusion work on disabled colliders; running both is
+  harmless (checked by reading EngineFixes 0.21.4's code).
 
 Before patching, the mod looks up every game member it needs. If any is
 missing, for example after a game update, it logs the reason and patches
